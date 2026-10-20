@@ -266,6 +266,8 @@ var CC=(function(){try{var q=(location.search.match(/[?&]cc=([a-z]{2})/i)||[])[1
 if(CFG.rates){RATES=CFG.rates;MINS=CFG.mins}
 // ?demo=1 shows a country's planned prices (Saudi Arabia) to look at only: nothing can be posted or booked
 var DEMO=/[?&]demo=1/.test(location.search);if(DEMO&&CFG.paidDemo)CFG.paid=true;
+// Lebanon: licensed taxis and service cars (red public plates) pick up the requests around them
+var TAXI=CC==='LB',TXR=3000,TXMAX=4;
 function sset(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function sdel(k){try{localStorage.removeItem(k)}catch(e){}}
 
@@ -363,6 +365,7 @@ document.addEventListener('click',function(e){var d=e.target.closest&&e.target.c
 document.addEventListener('keydown',function(e){var c=e.target.classList&&e.target.classList.contains('twcol')&&e.target;if(!c)return;var k=e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0;if(!k)return;e.preventDefault();
   c.scrollTop=Math.round(c.scrollTop/TWH+k)*TWH;twCommit(c)});
 function shortPlace(t){t=String(t||'').trim();var a=t.split(/\s*[,،]\s*/)[0];return a.length>=3?a:t}
+function toggleTx(id){var t=S.tx;if(!t||t.route)return;var i=t.sel.indexOf(id);if(i>=0)t.sel.splice(i,1);else if(t.sel.length<TXMAX)t.sel.push(id);paint()}
 function hm(d){d=d instanceof Date?d:new Date(d);return d.getHours()+':'+pad(d.getMinutes())}
 function r2(n){return Math.round(n*100)/100}
 // amounts in the country's currency: dollars in Lebanon, riyals in Saudi Arabia
@@ -418,13 +421,14 @@ function tripCost(m){var k=m/1000,prev=0,c=0;for(var i=0;i<RATES.length&&k>prev;
 // one rider and the driver split the cost of the trip, so a rider's share is at most half of it
 function capPrice(m){return Math.max(MINS,Math.round(tripCost(m)/2*2)/2)}
 // a rider who joins for part of the road shares what that distance is worth, lowered by the same proportion the driver lowered the full ride
-function segPrice(R,seg){var road=R.dist||total(R),ratio=CFG.paid?R.price/capPrice(road):Math.min(1,R.price/capPrice(road));return Math.max(Math.min(MINS,R.price),Math.round(capPrice(seg/total(R)*road)*ratio*2)/2)}
+function segPrice(R,seg){if(fare())return R.price;var road=R.dist||total(R),ratio=CFG.paid?R.price/capPrice(road):Math.min(1,R.price/capPrice(road));return Math.max(Math.min(MINS,R.price),Math.round(capPrice(seg/total(R)*road)*ratio*2)/2)}
 // the cost is split between everyone in the car, driver included: the stored amount is the share when one rider is aboard,
 // and it shrinks as more riders are confirmed (1 rider: all of it, 2: two thirds each, 3: half each)
-function share(base,n){n=Math.max(1,n||1);return Math.max(.5,Math.round(base*2/(n+1)*2)/2)}
+function share(base,n){if(fare())return base;n=Math.max(1,n||1);return Math.max(.5,Math.round(base*2/(n+1)*2)/2)}
 function suggestPrice(m){return capPrice(m)}
 // in Lebanon the share may only be lowered; where rides are paid (Saudi Arabia) the car owner sets any price
 function maxPrice(m){return CFG.paid?99999:capPrice(m)}
+function basePrice(m){return fare()||Math.min(S.price||suggestPrice(m),maxPrice(m))}
 // a ride as stored keeps its road as Google's encoded line; decode it once per ride
 var HY={};
 function hyd(r){var h=HY[r.id];if(!h||h.poly!==r.poly){var p=decode(r.poly||'');h=HY[r.id]={poly:r.poly,path:p,cum:withCum(p)}}r.path=h.path;r.cum=h.cum;return r}
@@ -495,7 +499,8 @@ function rPay(q){return share(q.price,rN(q,S.reqRide&&S.reqRide.id===q.rideId?S.
 // the 10% fee is tracked all along but only asked for once the admin switches it on (free during the launch)
 function feeOn(){return !!(S.cfg&&S.cfg.feeOn)}
 // while the admin keeps amounts off (the default), the app shows rides as free and hides every cost figure; Saudi Arabia always shows riyal amounts
-function costOn(){return CFG.paid?true:!!(S.cfg&&S.cfg.costOn)}
+function fare(){return TAXI&&S.cfg&&+S.cfg.fare>0?+S.cfg.fare:0}
+function costOn(){return CFG.paid||fare()>0?true:!!(S.cfg&&S.cfg.costOn)}
 function freeNote(){return '<div class="okbox freeonly"><b>'+T('المشاوير مجانية حالياً.','Rides are free for now.')+'</b> '+T('خدني بتوصّل اللي نازل بسيارته باللي رايح عنفس الطريق.','Khedni connects people driving somewhere with people going the same way.')+'</div>'}
 // trip requests riders post when nobody is going their way yet; car owners see the ones on their road and offer a seat
 function openWants(){var now=Date.now(),uid=S.user&&S.user.uid;return S.wants.filter(function(w){return w.status==='open'&&w.at>now-15*60000&&w.riderId!==uid&&w.from&&w.to&&
@@ -503,6 +508,15 @@ function openWants(){var now=Date.now(),uid=S.user&&S.user.uid;return S.wants.fi
 function wantFits(R,w){if(!R||R.status!=='open'||R.path.length<2||!canRide(R,w.grp||''))return null;var a=nearestOnPath(R,w.from),b=nearestOnPath(R,w.to);
   if(a.d>REACH||b.d>REACH||b.cum-a.cum<300)return null;var at=etaOn(R,R.dep,a.cum);if(Math.abs(at-w.at)>WSLACK)return null;
   return {pu:a,dr:b,puAt:at,drAt:etaOn(R,R.dep,b.cum),m:b.cum-a.cum,price:segPrice(R,b.cum-a.cum)}}
+/* ---------- taxi mode (Lebanon): open requests within 3 km of the car, starting in the next 90 minutes ---------- */
+function txNear(){var t=S.tx;if(!t||!t.pos)return [];var now=Date.now();
+  return openWants().filter(function(w){return w.at<now+WSLACK&&hav(t.pos,w.from)<=TXR}).map(function(w){return {w:w,d:hav(t.pos,w.from)}}).sort(function(a,b){return a.d-b.d})}
+function txPicked(){var t=S.tx||{};return openWants().filter(function(w){return (t.sel||[]).indexOf(w.id)>=0})}
+// visit order: nearest pick-up first, then the next nearest, and so on; then the drop-offs the same way from the last pick-up
+function txOrder(pos,ws){var left=ws.slice(),cur=pos,ups=[],downs=[];
+  while(left.length){left.sort(function(a,b){return hav(cur,a.from)-hav(cur,b.from)});var n=left.shift();ups.push(n);cur=n.from}
+  left=ws.slice();while(left.length){left.sort(function(a,b){return hav(cur,a.to)-hav(cur,b.to)});var m=left.shift();downs.push(m);cur=m.to}
+  return {ups:ups,downs:downs}}
 /* ---------- who may ride: a group each person says they belong to; a car owner can keep a ride to some groups ---------- */
 var GROUPS_LB=[['lu','الجامعة اللبنانية','Lebanese University'],['usj','اليسوعية (USJ)','USJ'],['aub','الأميركية (AUB)','AUB'],['lau','LAU','LAU'],['bau','العربية (BAU)','BAU'],['ndu','NDU','NDU'],['usek','الكسليك (USEK)','USEK'],['uob','البلمند','Balamand'],['aust','AUST','AUST'],['liu','LIU','LIU']];
 var GROUPS_SA=[['ksu','جامعة الملك سعود','King Saud University'],['kau','جامعة الملك عبدالعزيز','King Abdulaziz University'],['kfupm','جامعة الملك فهد للبترول','KFUPM'],['pnu','جامعة الأميرة نورة','Princess Nourah University'],['imsiu','جامعة الإمام','Imam University'],['iau','جامعة الإمام عبدالرحمن','Imam Abdulrahman University'],['uqu','جامعة أم القرى','Umm Al-Qura University'],['kaust','كاوست','KAUST']];
@@ -538,7 +552,7 @@ function fuzz(p){return {lat:Math.round(p.lat/.003)*.003,lng:Math.round(p.lng/.0
 function areaOf(t){var p=String(t||'').split('،');return p[p.length-1].trim()||t}
 // open requests that a route being planned would serve, on any of the chosen days
 function routeWants(r){if(!r||!r.cum)return [];return openWants().filter(function(w){var v=ymd(new Date(w.at));if(S.days.indexOf(v)<0)return false;
-  return !!wantFits({path:r.path,cum:r.cum,dur:r.dur,dist:r.dist,status:'open',dep:depAt(v).getTime(),price:Math.min(S.price||suggestPrice(r.dist),maxPrice(r.dist))},w)})}
+  return !!wantFits({path:r.path,cum:r.cum,dur:r.dur,dist:r.dist,status:'open',dep:depAt(v).getTime(),price:basePrice(r.dist)},w)})}
 // cars on the partner's chosen day whose road passes within NEAR of the start point
 function nearCars(){if(S.rfrom.lat==null)return [];var d0=fromYmd(S.rdate||ymdIn(1)).getTime(),now=Date.now(),uid=S.user&&S.user.uid,want=S.rtime?d0+(+S.rtime.slice(0,2))*3600000+(+S.rtime.slice(3,5))*60000:0;
   return S.allRides.filter(function(R){return R.status==='open'&&R.dep>now&&R.dep>=d0&&R.dep<d0+86400000&&R.driverId!==uid&&R.seatsLeft>0&&R.path.length>1&&canRide(R)}).map(function(R){var n=nearestOnPath(R,S.rfrom),at=etaOn(R,R.dep,n.cum);return {R:R,n:n,at:at}})
@@ -625,6 +639,9 @@ function redraw(){
     if(S.dv==='reroute'&&S.rr&&S.rr.routes){var RQ=myRide(S.rideId);
       S.rr.routes.forEach(function(r,i){var on=i===S.rr.sel;line(r.path,on?'#1A6FE0':'#6F7D78',on?7:5,on?1:.7,on?10:1,function(){S.rr.sel=i;paint()})});
       ends(S.rr.routes[S.rr.sel]);if(RQ)reqsFor(RQ.id).forEach(function(q){if(q.status==='pending'||q.status==='offered'||q.status==='accepted'){if(q.from)spot(q.from);dot(q.dr,'#FFFFFF')}});return}
+    if(S.dv==='taxi'){var tx=S.tx||{};if(tx.route){line(tx.route.path,'#1A6FE0',7,1,10);tx.order.ups.forEach(function(w){pickup(w.from,w.riderName)});tx.order.downs.forEach(function(w){dot(w.to,'#FFFFFF')})}
+      else txNear().forEach(function(x){var on=(tx.sel||[]).indexOf(x.w.id)>=0;wantMark(x.w.from,on,function(){toggleTx(x.w.id)})});
+      if(tx.pos)car(tx.pos);return}
     if(S.dv==='new'&&!S.routes){dragPin('from','A');dragPin('to','B');return}
     if(S.dv==='new'&&S.routes){
       S.routes.forEach(function(r,i){var on=i===S.sel;if(S.confirmed&&!on)return;
@@ -652,7 +669,8 @@ function waypoint(p){return p.lat!=null?{location:{latLng:{latitude:p.lat,longit
 function computeRoutes(o){o=o||{};
   var dep=o.dep||depDate(),min=new Date(Date.now()+2*60000);
   var body={origin:waypoint(o.from||S.from),destination:waypoint(o.to||S.to),travelMode:'DRIVE',routingPreference:'TRAFFIC_AWARE_OPTIMAL',
-    departureTime:(dep<min?min:dep).toISOString(),computeAlternativeRoutes:true,languageCode:S.lang,regionCode:'LB',units:'METRIC'};
+    departureTime:(dep<min?min:dep).toISOString(),computeAlternativeRoutes:!o.via,languageCode:S.lang,regionCode:CC==='XX'?undefined:CC,units:'METRIC'};
+  if(o.via&&o.via.length)body.intermediates=o.via.map(waypoint);
   return fetch('https://routes.googleapis.com/directions/v2:computeRoutes',{method:'POST',
     headers:{'Content-Type':'application/json','X-Goog-Api-Key':S.key,'X-Goog-FieldMask':'routes.duration,routes.staticDuration,routes.distanceMeters,routes.description,routes.routeLabels,routes.polyline.encodedPolyline'},
     body:JSON.stringify(body)})
@@ -914,7 +932,7 @@ function chkTerms(){return '<label class="chk"><input type="checkbox" id="af-ter
 function gin(k,label,type,val,ph,ac,ltr){return '<div class="col" style="gap:4px"><label for="af-'+k+'">'+label+'</label><input id="af-'+k+'" data-af="'+k+'" type="'+type+'" value="'+esc(val)+'" placeholder="'+esc(ph)+'" autocomplete="'+ac+'"'+(ltr?' class="ltr"':'')+(type==='tel'?' inputmode="tel"':'')+'></div>'}
 function drvPart(){var a=S.af;
   return '<div class="col" style="gap:4px"><span class="glbl">'+T('كيف بدّك تستعمل خدني؟','How will you use Khedni?')+'</span><div class="seg" role="group"><button type="button" data-drv="0" aria-pressed="'+(!a.drv)+'">'+T('بدّي حدا يوصّلني','I need a lift')+'</button><button type="button" data-drv="1" aria-pressed="'+a.drv+'">'+T('عندي محل بسيارتي','I have a free seat')+'</button></div></div>'+
-  (a.drv?gin('car',T('نوع السيارة ولونها','Car model and colour'),'text',a.car,T('مثلاً: كيا ريو فضّية','e.g. silver Kia Rio'),'off')+gin('plate',T('رقم اللوحة','Plate number'),'text',a.plate,'B 123456','off',true)+
+  (a.drv?gin('car',T('نوع السيارة ولونها','Car model and colour'),'text',a.car,T('مثلاً: كيا ريو فضّية','e.g. silver Kia Rio'),'off')+gin('plate',TAXI?T('رقم النمرة العمومية (الحمرا)','Public (red) plate number'):T('رقم اللوحة','Plate number'),'text',a.plate,'B 123456','off',true)+
     '<p class="note">'+T('حساب صاحب السيارة بيتفعّل بعد ما الإدارة توافق عليه. لبين ما توافق، فيك تطلع كشريك طريق.','A car owner account starts working once the admin approves it. Until then you can still ride as a road partner.')+'</p>':'')}
 // who Khedni is for: both sides of the same trip
 // simple line icons, drawn in the text colour
@@ -1104,15 +1122,17 @@ function carBox(){return '<div class="box"><div class="kv"><span>'+T('السيا
 function driverHTML(){var st=S.me.dstatus||'none';
   if(st==='none')return '<h2>'+T('بدّك تسوق وتاخد شركاء؟','Want to drive and take road partners?')+'</h2><p class="sub">'+T('سجّل سيارتك. الإدارة بتراجع الطلب وبتفعّل حسابك كصاحب سيارة.','Register your car. The admin reviews it and switches on your car owner account.')+'</p>'+
     '<div class="field"><label for="ap-car">'+T('نوع السيارة ولونها','Car model and colour')+'</label><input type="text" id="ap-car" data-af="car" value="'+esc(S.af.car)+'" placeholder="'+T('مثلاً: كيا ريو فضّية','e.g. silver Kia Rio')+'"></div>'+
-    '<div class="field"><label for="ap-plate">'+T('رقم اللوحة','Plate number')+'</label><input type="text" id="ap-plate" class="ltr" data-af="plate" value="'+esc(S.af.plate)+'" placeholder="B 123456"></div>'+
+    '<div class="field"><label for="ap-plate">'+(TAXI?T('رقم النمرة العمومية (الحمرا)','Public (red) plate number'):T('رقم اللوحة','Plate number'))+'</label>'+(TAXI?'<p class="sub" style="margin:0">'+T('بلبنان التطبيق للتاكسيات والسرفيسات بس، يعني لازم تكون النمرة عمومية (حمرا).','In Lebanon the app is for taxis and service cars only, so the plate must be public (red).')+'</p>':'')+'<input type="text" id="ap-plate" class="ltr" data-af="plate" value="'+esc(S.af.plate)+'" placeholder="B 123456"></div>'+
     (S.applyErr?'<p class="err" role="alert">'+esc(S.applyErr)+'</p>':'')+'<button class="btn sun" type="button" id="apply">'+T('ابعت الطلب','Send the request')+'</button>';
   if(st==='pending')return '<h2>'+T('طلبك عند الإدارة','Your request is with the admin')+'</h2><div class="banner">'+T('بس توافق الإدارة على حسابك، بتصير تقدر تنشر مشاوير. لبين هيك فيك تطلع كشريك طريق.','Once the admin approves your account you can post rides. Until then you can still ride as a road partner.')+'</div>'+docsHTML()+carBox();
   if(st==='blocked')return '<h2>'+T('حساب صاحب السيارة موقوف','Car owner account paused')+'</h2><div class="banner">'+T('الإدارة وقّفت حسابك كصاحب سيارة. احكي معها لتعرف السبب.','The admin paused your car owner account. Contact them to find out why.')+'</div>';
   if(S.dv==='new')return newRideHTML();
+  if(S.dv==='taxi')return taxiHTML();
   if(S.dv==='reroute'){var RX=myRide(S.rideId);if(RX)return rerouteHTML(RX);S.dv='home'}
   if(S.dv==='ride'){var R=myRide(S.rideId);if(R){S.fresh=null;return rideHTML(R)}if(S.fresh===S.rideId)return '<p class="sub" role="status">'+T('عم ننشر المشوار…','Posting the ride…')+'</p>';S.dv='home'}
   var list=S.myRides.filter(function(r){return r.status==='open'}).sort(function(a,b){return a.dep-b.dep});
-  return '<button class="btn sun" type="button" id="newride">'+IC('plus')+T('انشر مشوار جديد','Post a new ride')+'</button>'+photoNudge()+pushHTML()+rateHTML()+wantSelHTML()+'<h2>'+T('مشاويري','My rides')+'</h2>'+
+  return (TAXI?'<button class="btn sun" type="button" id="taxi">'+IC('pin')+T('مين طالب حواليي؟','Who needs a ride near me?')+'</button><button class="btn ghost" type="button" id="newride">'+IC('plus')+T('انشر مشوار جديد','Post a new ride')+'</button>':
+    '<button class="btn sun" type="button" id="newride">'+IC('plus')+T('انشر مشوار جديد','Post a new ride')+'</button>')+photoNudge()+pushHTML()+rateHTML()+wantSelHTML()+'<h2>'+T('مشاويري','My rides')+'</h2>'+
     (list.length?'<div class="minilist">'+list.map(function(R){var qs=reqsFor(R.id),pen=qs.filter(function(q){return q.status==='pending'}).length,acc=qs.filter(function(q){return q.status==='accepted'}).length;
       return '<button type="button" class="rcard mini" data-ride="'+R.id+'"><span class="t"><span class="name">'+esc(shortPlace(R.fromText))+ARROW()+esc(shortPlace(R.toText))+'</span><span class="dur" dir="ltr">'+hm(R.dep)+'</span></span>'+
        '<span class="meta"><b class="day">'+dayOf(R.dep)+'</b><span>'+R.seatsLeft+' '+T('مقاعد فاضية','seats free')+'</span>'+(acc?'<span class="tag ok">'+acc+' '+T('مأكّد','confirmed')+'</span>':'')+'</span>'+
@@ -1131,6 +1151,20 @@ function wantsListHTML(list){var ws=openWants().slice(0,20);if(!ws.length)return
     return '<div class="box col" style="gap:6px"><div class="row">'+face(w.riderId,40)+'<div class="grow"><b>'+esc(w.fromText)+ARROW()+esc(w.toText)+'</b><br><span class="sub">'+esc(w.riderName)+' · '+dayOf(w.at)+' · <span dir="ltr">'+hm(w.at)+'</span></span></div></div>'+
      (fit?'<button class="btn pri sm" type="button" data-ride="'+fit.id+'">'+T('عطريق مشوارك ('+hm(fit.dep)+') · افتحه واعرض','On your ride ('+hm(fit.dep)+') · open it and offer')+'</button>':
       '<button class="btn ghost sm" type="button" data-wnew="'+w.id+'">'+T('انشر مشوار عهالطريق','Post a ride on this road')+'</button>')+'</div>'}).join('')}
+function taxiHTML(){var t=S.tx||{},head=backRow(T('طلبات حواليك','Requests near you'),T('ضمن '+(TXR/1000)+' كم، بالساعة ونص الجايين','Within '+(TXR/1000)+' km, in the next 90 minutes'),'txback',T('رجوع','Back'));
+  if(t.err)return head+'<div class="banner">'+esc(t.err)+'</div><button class="btn pri" type="button" id="taxi">'+T('جرّب مرّة تانية','Try again')+'</button>';
+  if(!t.pos)return head+'<p class="sub" role="status">'+T('عم نعرف وين إنت…','Finding where you are…')+'</p>';
+  if(t.route){var o=t.order,i=0,stops=o.ups.map(function(w){return '<li><b>'+T('خود ','Pick up ')+esc(w.riderName||'')+'</b> · '+esc(shortPlace(w.fromText))+'</li>'}).join('')+o.downs.map(function(w){return '<li>'+T('نزّل ','Drop ')+esc(w.riderName||'')+' · '+esc(shortPlace(w.toText))+'</li>'}).join('');
+    return head+'<div class="box col" style="gap:6px"><b>'+T('الطريق اللي عملناه','The route we made')+'</b><div class="row" style="gap:10px;flex-wrap:wrap"><span class="tag ok">'+Math.round(t.route.dist/100)/10+' '+T('كم','km')+'</span><span class="tag">'+Math.round(t.route.dur/60)+' '+T('دقيقة','min')+'</span>'+(fare()?'<span class="tag wait">'+cur(fare())+' '+T('عالراكب','per rider')+'</span>':'')+'</div><ol style="margin:4px 0 0;padding-inline-start:20px;line-height:1.7">'+stops+'</ol></div>'+
+     '<p class="sub">'+T('بس تنشر، كل واحد منهن بيوصلو عرض، وبيأكّد من عندو.','Once you publish, each of them gets an offer and confirms on their side.')+'</p>'+
+     '<button class="btn sun big" type="button" id="txpub"'+(t.busy?' disabled':'')+'>'+(t.busy?T('عم ننشر…','Publishing…'):T('انشر وابعتلهن عرض','Publish and send them offers'))+'</button>'+
+     '<button class="btn ghost" type="button" id="txedit">'+T('غيّر مين بدّك تاخد','Change who to take')+'</button>'}
+  var near=txNear(),sel=t.sel||[];
+  if(!near.length)return head+'<div class="banner">'+T('هلّق ما في حدا طالب ضمن '+(TXR/1000)+' كم منك. جرّب بعد شوي، أو انشر مشوارك.','Nobody is asking within '+(TXR/1000)+' km of you right now. Try again shortly, or post your ride.')+'</div><button class="btn pri" type="button" id="taxi">'+T('حدّث','Refresh')+'</button>';
+  return head+'<p class="sub">'+T('نقّي لحدّ '+TXMAX+' ركّاب، والتطبيق بيعملك أقصر طريق بيمرق عليهن.','Pick up to '+TXMAX+' riders, and the app makes the shortest route past them.')+'</p><div class="minilist">'+
+   near.map(function(x){var w=x.w,on=sel.indexOf(w.id)>=0;return '<button type="button" class="rcard mini" data-txsel="'+w.id+'" aria-pressed="'+on+'"><span class="t"><span class="name">'+(on?'✓ ':'')+esc(w.riderName||'')+' · '+esc(shortPlace(w.fromText))+ARROW()+esc(shortPlace(w.toText))+'</span><span class="dur" dir="ltr">'+hm(w.at)+'</span></span><span class="meta"><span>'+T('على بعد ','')+mTxt(x.d)+T('',' away')+'</span>'+starsTag(w.riderId)+'</span></button>'}).join('')+'</div>'+
+   (t.busy?'<p class="sub" role="status">'+T('عم نعمل الطريق…','Making the route…')+'</p>':'')+
+   '<button class="btn sun" type="button" id="txgo"'+(sel.length&&!t.busy?'':' disabled')+'>'+T('اعملي الطريق','Make my route')+(sel.length?' ('+sel.length+')':'')+'</button>'}
 function newRideHTML(){
   if(!S.routes)return backRow(T('وين نازل؟','Where are you driving?'),'','dhome',T('رجوع','Back'))+
    fieldHTML('from',T('من وين','From'))+fieldHTML('to',T('لوين','To'))+
@@ -1341,7 +1375,7 @@ function adminHTML(){var A=S.ad,head=backRow(T('لوحة الإدارة','Admin 
   var pend=A.users.filter(function(u){return u.dstatus==='pending'}),drv=A.users.filter(function(u){return u.dstatus==='active'||u.dstatus==='blocked'}),shared=S.cfg&&S.cfg.mapsKey;
   var papers=function(u){var d=docsOf(u.id);if(!d)return '<p class="sub">'+T('عم نجيب الأوراق…','Loading papers…')+'</p>';
     var im=function(k,label){return '<div class="col" style="gap:4px"><span class="lbl">'+label+'</span>'+(k?'<img src="'+k+'" alt="'+label+'" style="width:100%;border-radius:10px;border:1px solid var(--line)">':'<span class="tag no">'+T('ما رفعها','Not uploaded')+'</span>')+'</div>'};
-    return '<div class="kv"><span>'+T('رقم اللوحة اللي كتبه','Plate they entered')+'</span><b dir="ltr">'+esc(u.plate||'—')+'</b></div>'+im(S.ph[u.id]||'',T('صورة الوجّ','Face photo'))+im(d.lic||'',T('دفتر السواقة','Driving licence'))+im(d.car||'',T('دفتر السيارة أو عقد الإيجار','Car registration or rental contract'))+(d.id?im(d.id,T('الهوية','ID card')):'')+(d.at?'<p class="sub">'+T('آخر رفع: ','Last upload: ')+dayOf(d.at)+' '+hm(d.at)+'</p>':'')};
+    return (TAXI?'<div class="banner">'+T('تأكّد من دفتر السيارة إنّو النمرة عمومية (حمرا) قبل ما توافق.','Check the car papers show a public (red) plate before approving.')+'</div>':'')+'<div class="kv"><span>'+T('رقم اللوحة اللي كتبه','Plate they entered')+'</span><b dir="ltr">'+esc(u.plate||'—')+'</b></div>'+im(S.ph[u.id]||'',T('صورة الوجّ','Face photo'))+im(d.lic||'',T('دفتر السواقة','Driving licence'))+im(d.car||'',T('دفتر السيارة أو عقد الإيجار','Car registration or rental contract'))+(d.id?im(d.id,T('الهوية','ID card')):'')+(d.at?'<p class="sub">'+T('آخر رفع: ','Last upload: ')+dayOf(d.at)+' '+hm(d.at)+'</p>':'')};
   var full=function(u){var d=docsOf(u.id);return !!(d&&d.lic&&d.car&&S.ph[u.id])};
   var who=function(u){return '<div class="row">'+face(u.id,52)+'<div class="grow kv"><span>'+esc(u.name)+(S.ph[u.id]===''?' · '+T('بلا صورة','no photo'):'')+'</span><b dir="ltr">'+esc(showPhone(u.phone))+'</b></div></div><div class="kv"><span>'+esc(u.car||'—')+'</span><b dir="ltr">'+esc(u.plate||'—')+'</b></div>'};
   return head+
@@ -1362,6 +1396,9 @@ function adminHTML(){var A=S.ad,head=backRow(T('لوحة الإدارة','Admin 
    '<h3>'+T('المبالغ بالتطبيق','Amounts in the app')+'</h3>'+
    (costOn()?'<div class="banner">'+T('المبالغ ظاهرة: التطبيق بيبيّن مشاركة كل شريك بالكلفة.','Amounts are shown: the app shows each partner’s cost share.')+'</div>':'<div class="okbox">'+T('المشاوير ظاهرة مجانية: ولا مبلغ بيبيّن بالتطبيق.','Rides show as free: no amount appears in the app.')+'</div>')+
    '<button class="btn sm '+(costOn()?'ghost':'pri')+'" type="button" id="costtoggle">'+(costOn()?T('خبّي المبالغ (مجاني)','Hide amounts (free)'):T('بيّن المبالغ (مشاركة بالكلفة)','Show amounts (cost sharing)'))+'</button>'+
+   (TAXI?'<h3>'+T('تعرفة السرفيس الرسميّة','Official service fare')+'</h3><p class="sub">'+T('سعر ثابت لكل راكب بلبنان، بالدولار. بس تحطّو، التطبيق بيبيّنو للكل. صفر يعني بلا تعرفة.','A fixed price per rider in Lebanon, in dollars. Once set, the app shows it to everyone. Zero means no fare.')+'</p>'+
+    '<div class="inrow"><input type="number" id="fare-in" data-fare="1" inputmode="decimal" min="0" step="0.5" value="'+esc(S.fareDraft!=null?S.fareDraft:(fare()||''))+'" placeholder="$" aria-label="'+T('التعرفة بالدولار','Fare in dollars')+'"><button class="btn sm pri" type="button" id="faresave">'+T('احفظ','Save')+'</button></div>'+
+    (fare()?'<div class="okbox">'+T('التعرفة هلّق: ','Fare now: ')+cur(fare())+T(' عالراكب',' per rider')+'</div>':''):'')+
    '<h3>'+T('رسم خدني','Khedni’s fee')+'</h3>'+
    (feeOn()?'<div class="banner">'+T('الرسم شغّال: أصحاب السيارات بيدفعوا 10% عبر Whish، واللي بيوصل لحد '+cur(OWE_LIMIT)+' ما بيقدر يقبل طلبات جديدة.','The fee is on: car owners pay 10% by Whish, and anyone who reaches '+cur(OWE_LIMIT)+' cannot accept new requests.')+'</div>':'<div class="okbox">'+T('الرسم مجاني حالياً. التطبيق عم يحسبه بس ما عم يطلبه من حدا.','The fee is free for now. The app keeps count but asks no one to pay.')+'</div>')+
    '<button class="btn sm '+(feeOn()?'ghost':'pri')+'" type="button" id="feetoggle">'+(feeOn()?T('رجّع الرسم مجاني','Make the fee free again'):T('شغّل الرسم (10%)','Switch the fee on (10%)'))+'</button>'+
@@ -1429,6 +1466,7 @@ document.addEventListener('submit',function(e){e.preventDefault();
 });
 document.addEventListener('input',function(e){var d=e.target.dataset||{},w=d.in;
   if(d.note){S.note=e.target.value;return}
+  if(d.fare){S.fareDraft=e.target.value;return}
   if(d.fb!=null&&S.fb){S.fb.text=e.target.value;return}
   if(d.af){S.af[d.af]=e.target.value;return}
   if(d.pay){S.pay[d.pay]=e.target.value;return}
@@ -1480,6 +1518,7 @@ document.addEventListener('click',function(e){var t=e.target.closest('button');i
   if(d.rok){q=myReq(d.rok);if(!q)return;var bk=f.writeBatch(db);bk.update(ref('requests',q.id),{status:'accepted',by:'rider',updatedAt:Date.now()});
     var wm=q.wantId&&S.myWants.filter(function(w){return w.id===q.wantId&&w.status==='open'})[0];if(wm)bk.update(ref('wants',wm.id),{status:'matched'});
     bk.commit().then(function(){notify('status',q.id)}).catch(fail(T('التأكيد','confirmation')));return}
+  if(d.txsel){toggleTx(d.txsel);return}
   if(d.woffer){R=myRide(S.rideId);var wo=S.wants.filter(function(w){return w.id===d.woffer})[0],mo=wo&&wantFits(R,wo);if(!R||!mo||R.seatsLeft<1)return;
     var nid='w'+Date.now().toString(36)+Math.random().toString(36).slice(2,8),bo=f.writeBatch(db);
     bo.set(ref('requests',nid),{tz:TZ,rideId:R.id,driverId:S.user.uid,riderId:wo.riderId,riderName:wo.riderName,riderGrp:wo.grp||'',driverName:R.driverName,car:R.car||'',plate:R.plate||'',wantId:wo.id,
@@ -1528,6 +1567,28 @@ document.addEventListener('click',function(e){var t=e.target.closest('button');i
    case 'apply':
     if(S.af.car.trim().length<2||S.af.plate.trim().length<2){S.applyErr=T('اكتب نوع السيارة ورقم اللوحة.','Enter the car model and the plate number.');render();return}
     S.applyErr='';f.updateDoc(ref('users',S.user.uid),{car:S.af.car.trim(),plate:S.af.plate.trim(),dstatus:'pending'}).catch(fail(T('الطلب','request')));return;
+   case 'taxi':S.dv='taxi';S.tx={sel:(S.tx&&S.tx.sel)||[]};paint();
+    if(!navigator.geolocation){S.tx.err=T('التلفون ما عم يعطي الموقع.','This phone does not share its location.');paint();return}
+    navigator.geolocation.getCurrentPosition(function(p){if(S.dv!=='taxi')return;S.tx.pos={lat:p.coords.latitude,lng:p.coords.longitude};paint();if(map&&map.setZoom){map.panTo(S.tx.pos);map.setZoom(14)}},
+      function(){if(S.dv!=='taxi')return;S.tx.err=T('ما قدرنا نعرف موقعك. خلّي الموقع (GPS) مفتوح واسمحلنا فيه.','Could not get your location. Turn location (GPS) on and allow it.');paint()},{enableHighAccuracy:true,timeout:15000,maximumAge:60000});return;
+   case 'txback':S.dv='home';S.tx=null;paint();return;
+   case 'txedit':if(S.tx){S.tx.route=null;S.tx.order=null}paint();return;
+   case 'txgo':var tx=S.tx,ws=txPicked();if(!tx||!tx.pos||!ws.length)return;tx.busy=true;render();
+    var od=txOrder(tx.pos,ws),pts=od.ups.map(function(w){return w.from}).concat(od.downs.map(function(w){return w.to})),last=pts.pop();
+    computeRoutes({from:tx.pos,to:last,via:pts,dep:new Date(Date.now()+3*60000)}).then(function(res){tx.busy=false;tx.route=res.routes[0];tx.order=od;tx.dep=res.dep;paint();fit([tx.route.path])})
+     .catch(function(err){tx.busy=false;var m=String(err&&err.message||err);paint();showErr(T('ما قدرنا نعمل الطريق','Could not make the route'),m,explain(m))});return;
+   case 'txpub':var tp=S.tx;if(!tp||!tp.route||tp.busy)return;tp.busy=true;render();
+    var rt=tp.route,od2=tp.order,seats=Math.max(TXMAX,od2.ups.length),rideDoc={driverId:S.user.uid,driverName:S.me.name,car:S.me.car||'',plate:S.me.plate||'',
+      fromText:T('قرب ','Near ')+shortPlace(od2.ups[0].fromText),toText:od2.downs[od2.downs.length-1].toText,dur:rt.dur,stat:rt.stat,dist:rt.dist,desc:rt.desc||'',poly:rt.enc,
+      seats:seats,seatsLeft:seats,price:basePrice(rt.dist),status:'open',createdAt:Date.now(),only:[],drvGrp:S.me.grp||'',dep:Math.max(Date.now()+2*60000,+tp.dep),taxi:true};
+    f.addDoc(col('rides'),rideDoc).then(function(ref0){var RR=hyd(Object.assign({id:ref0.id},rideDoc)),bo=f.writeBatch(db),n=0,ids=[];
+      od2.ups.forEach(function(wo){var mo=wantFits(RR,wo);if(!mo)return;var nid='w'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);ids.push(nid);n++;
+        bo.set(ref('requests',nid),{tz:TZ,rideId:RR.id,driverId:S.user.uid,riderId:wo.riderId,riderName:wo.riderName,riderGrp:wo.grp||'',driverName:RR.driverName,car:RR.car,plate:RR.plate,wantId:wo.id,
+          rideFrom:RR.fromText,rideTo:RR.toText,dep:RR.dep,puText:wo.fromText,drText:wo.toText,from:wo.from,pu:mo.pu.pos,dr:mo.dr.pos,puAt:mo.puAt.getTime(),drAt:mo.drAt.getTime(),km:Math.round(mo.m),
+          price:mo.price,fee:r2(mo.price*FEE),note:wo.note||'',status:'offered',by:'driver',createdAt:Date.now(),updatedAt:Date.now()})});
+      if(n)bo.update(ref('rides',RR.id),{seatsLeft:Math.max(0,seats-n)});
+      return (n?bo.commit():Promise.resolve()).then(function(){ids.forEach(function(x){notify('status',x)});notify('ride',RR.id);S.tx=null;S.dv='ride';S.rideId=RR.id;S.fresh=RR.id;paint()})})
+     .catch(function(e){tp.busy=false;render();fail(T('نشر المشوار','posting the ride'))(e)});return;
    case 'newride':S.dv='new';resetNew();S.days=[ymdIn(1)];paint();useHere('from',true);return;
    case 'again':R=myRide(S.rideId);if(!R||R.path.length<2)return;S.dv='new';resetNew();var e0=R.path[0],e1=R.path[R.path.length-1],dd=new Date(R.dep);
     S.only=(R.only||[]).slice();S.from={text:R.fromText,lat:e0.lat,lng:e0.lng};S.to={text:R.toText,lat:e1.lat,lng:e1.lng};S.time=pad(dd.getHours())+':'+pad(dd.getMinutes());
@@ -1555,7 +1616,7 @@ document.addEventListener('click',function(e){var t=e.target.closest('button');i
     S.busy=true;render();
     // one ride per chosen day, same road and time; the traffic estimate comes from the first day
     var base={driverId:S.user.uid,driverName:S.me.name,car:S.me.car||'',plate:S.me.plate||'',fromText:S.from.text,toText:S.to.text,
-      dur:r.dur,stat:r.stat,dist:r.dist,desc:r.desc||'',poly:r.enc,seats:S.seats,seatsLeft:S.seats,price:Math.min(S.price||suggestPrice(r.dist),maxPrice(r.dist)),status:'open',createdAt:Date.now(),only:S.only.slice(),drvGrp:S.me.grp||''};
+      dur:r.dur,stat:r.stat,dist:r.dist,desc:r.desc||'',poly:r.enc,seats:S.seats,seatsLeft:S.seats,price:basePrice(r.dist),status:'open',createdAt:Date.now(),only:S.only.slice(),drvGrp:S.me.grp||''};
     Promise.all(S.days.map(function(v){var o=Object.assign({},base);o.dep=depAt(v).getTime();return f.addDoc(col('rides'),o)}))
      .then(function(docs){S.busy=false;docs.forEach(function(x){notify('ride',x.id)});if(docs.length===1){S.dv='ride';S.rideId=docs[0].id;S.fresh=docs[0].id}else S.dv='home';resetNew();paint();var sh=$('#sheet');if(sh)sh.scrollTop=0}).catch(fail(T('نشر المشوار','posting the ride')));
     return;
@@ -1596,6 +1657,7 @@ document.addEventListener('click',function(e){var t=e.target.closest('button');i
    case 'viewterms':S.view='terms';render();$('#sheet').scrollTop=0;return;
    case 'toadmin':S.view='admin';render();loadAdmin();return;
    case 'adrefresh':loadAdmin();return;
+   case 'faresave':var fv=Math.max(0,r2(parseFloat(S.fareDraft)||0));f.setDoc(ref('config','app'),{fare:fv},{merge:true}).then(function(){S.fareDraft=null;paint()}).catch(fail(T('التعرفة','fare')));return;
    case 'costtoggle':f.setDoc(ref('config','app'),{costOn:!costOn()},{merge:true}).catch(fail(T('المبالغ','amounts')));return;
    case 'feetoggle':var on=!feeOn();if(on&&!confirm(T('أكيد بدّك تشغّل الرسم؟ أصحاب السيارات رح يصير لازم يدفعوا 10%.','Switch the fee on? Car owners will have to pay 10%.')))return;
     f.setDoc(ref('config','app'),{feeOn:on},{merge:true}).catch(fail(T('رسم خدني','Khedni fee')));return;
