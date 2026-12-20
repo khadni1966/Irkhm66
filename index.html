@@ -1686,6 +1686,15 @@ document.addEventListener('click',function(e){var t=e.target.closest('button');i
   }
 });
 
+// private preview: outside Lebanon the app opens only for people given the invite link
+var HOMECC=(function(){for(var c in CTRY){var o=CTRY[c];if((o.tz&&o.tz.indexOf(TZ)>=0)||(o.tzp&&o.tzp.test(TZ)))return c}return 'XX'})();
+var INV='k3mjag1l';try{if(new RegExp('[?&]k='+INV+'(&|$)').test(location.search))localStorage.setItem('kh-inv',INV)}catch(e){}
+if(HOMECC!=='LB'&&sget('kh-inv')!==INV){var ar=HOMECC!=='XX'&&HOMECC!=='US';document.title=ar?'خدني':'Khedni';
+  document.body.innerHTML='<main style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:32px;background:#0B4A3C;color:#F6F1E4;text-align:center;font-family:system-ui,Tahoma,sans-serif" dir="'+(ar?'rtl':'ltr')+'">'+
+  '<img src="logo-card.png" alt="'+(ar?'خدني':'Khedni')+'" style="width:min(320px,80vw);border-radius:20px">'+
+  '<h1 style="margin:0;font-size:32px">'+(ar?'قريباً':'Coming soon')+'</h1>'+
+  '<p style="margin:0;font-size:18px;opacity:.85">'+(ar?'مشوار واحد، أكثر من راكب':'One trip, more than one rider')+'</p>'+
+  '<a href="mailto:i.h@khedni.app" style="color:#F2B824;font-size:18px" dir="ltr">i.h@khedni.app</a></main>';return}
 boot();
 })();
 
