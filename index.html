@@ -492,7 +492,7 @@ function upkeep(){clearTimeout(upTimer);upTimer=setTimeout(function(){
   if(!got.rides||!got.reqs||!S.user)return;var now=Date.now();
   S.myRides.forEach(function(R){
     if(R.status!=='open'||tidied[R.id])return;
-    var acc=S.inReqs.filter(function(q){return q.rideId===R.id&&(q.status==='accepted'||q.status==='offered')}).length,want=Math.max(0,R.seats-acc),
+    var acc=S.inReqs.filter(function(q){return q.rideId===R.id&&(q.status==='accepted'||q.status==='offered')&&!(q.drAt&&q.drAt<now)}).length,want=Math.max(0,R.seats-acc),
       fix=R.dep+R.dur*1000<now-2*3600000?{status:'done'}:R.seatsLeft!==want?{seatsLeft:want}:null;
     if(!fix)return;
     tidied[R.id]=1;F.f.updateDoc(ref('rides',R.id),fix).catch(function(){}).then(function(){delete tidied[R.id]});
@@ -567,8 +567,8 @@ function routeWants(r){if(!r||!r.cum)return [];return openWants().filter(functio
   return !!wantFits({path:r.path,cum:r.cum,dur:r.dur,dist:r.dist,status:'open',dep:depAt(v).getTime(),price:basePrice(r.dist)},w)})}
 // cars on the partner's chosen day whose road passes within NEAR of the start point
 function nearCars(){if(S.rfrom.lat==null)return [];var d0=fromYmd(S.rdate||ymdIn(1)).getTime(),now=Date.now(),uid=S.user&&S.user.uid,want=S.rtime?d0+(+S.rtime.slice(0,2))*3600000+(+S.rtime.slice(3,5))*60000:0;
-  return S.allRides.filter(function(R){return R.status==='open'&&R.dep>now&&R.dep>=d0&&R.dep<d0+86400000&&R.driverId!==uid&&R.seatsLeft>0&&R.path.length>1&&canRide(R)}).map(function(R){var n=nearestOnPath(R,S.rfrom),at=etaOn(R,R.dep,n.cum);return {R:R,n:n,at:at}})
-   .filter(function(x){return x.n.d<=NEAR&&(!want||(x.at-want>=-3600000&&x.at-want<=2*3600000))}).sort(function(a,b){return a.at-b.at})}
+  return S.allRides.filter(function(R){return R.status==='open'&&R.dep+R.dur*1000>now&&R.dep>=d0&&R.dep<d0+86400000&&R.driverId!==uid&&R.seatsLeft>0&&R.path.length>1&&canRide(R)}).map(function(R){var n=nearestOnPath(R,S.rfrom),at=etaOn(R,R.dep,n.cum);return {R:R,n:n,at:at}})
+   .filter(function(x){return x.n.d<=NEAR&&x.at>now+5*60000&&(!want||(x.at-want>=-3600000&&x.at-want<=2*3600000))}).sort(function(a,b){return a.at-b.at})}
 function myOpenWants(){var now=Date.now();return S.myWants.filter(function(w){return w.status==='open'&&w.at>now-15*60000}).sort(function(a,b){return a.at-b.at})}
 function wantFormHTML(empty){var mine=myOpenWants().filter(function(w){return ymd(new Date(w.at))===(S.rdate||ymdIn(1))&&hav(w.from,S.rfrom)<800&&hav(w.to,S.rto)<800})[0];
   if(mine)return '<div class="okbox"><b>'+T('طلبك منشور لهالنهار.','Your trip request for that day is posted.')+'</b> '+T('أول ما صاحب سيارة يعرض ياخدك، بيبيّن عندك بـ«حجوزاتي» وإنت بتأكّد.','As soon as a car owner offers to take you, it shows under “My bookings” and you confirm.')+'</div>';
@@ -891,6 +891,7 @@ function liveInfo(q){var L=S.live;if(!L||!L.on||L.lat==null)return null;var age=
     if(c.d<1500){o.left=p.cum-c.cum;if(o.left>0)o.eta=new Date(Date.now()+o.left/total(R)*R.dur*1000)}}
   return o}
 setInterval(function(){if(!S.gate&&(liveId||Object.keys(RL).length))paint()},15000);
+setInterval(function(){if(!S.gate&&S.myRides&&S.myRides.length)upkeep()},60000);
 
 /* ---------- screens before the app: sign in, profile, maps key ---------- */
 /* ---------- terms of use: a first draft for the trial, to be replaced by the lawyer's text ---------- */
